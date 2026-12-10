@@ -33,6 +33,7 @@ use windows_sys::{
         System::Threading::{GetCurrentThread, INFINITE},
         UI::{
             Controls::{MARGINS, NMHDR, NMTOOLBARW, TBN_DROPDOWN},
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
             Shell::GetWindowSubclass,
             WindowsAndMessaging::{
                 DefWindowProcW, DispatchMessageW, EnumChildWindows, GA_ROOT, GCLP_HBRBACKGROUND,
@@ -40,7 +41,9 @@ use windows_sys::{
                 MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
                 SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, TranslateMessage,
                 WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-                WM_DPICHANGED, WM_NOTIFY, WM_SETFONT, WM_SETTINGCHANGE,
+                WM_DPICHANGED, WM_NOTIFY, WM_SETFONT, WM_SETTINGCHANGE, WM_ACTIVATE, WM_NCDESTROY,
+                WA_INACTIVE, GWL_STYLE, WS_CHILD, GetWindowLongW, IsChild, IsWindow,
+                GetNextDlgTabItem,
             },
         },
     },
@@ -254,6 +257,14 @@ pub(crate) unsafe extern "system" fn window_proc(
     debug!("Enter window_proc: handle: {handle:?}, msg: {msg}, wparam: {wparam}, lparam: {lparam}");
     // These messages need special handling.
     match msg {
+        WM_ACTIVATE if unsafe { GetWindowLongW(handle, GWL_STYLE) } as u32 & WS_CHILD == 0 => {
+            if let Some(res) = unsafe { keep_focus_across_activation(handle, wparam) } {
+                return res;
+            }
+        }
+        WM_NCDESTROY => {
+            LAST_FOCUS.with_borrow_mut(|m| m.remove(&(handle as usize)));
+        }
         WM_SETTINGCHANGE => {
             if let Err(_e) = window_setting_change(handle) {
                 warn!("window_setting_change: handle: {handle:?}, error: {_e:?}");
@@ -319,6 +330,37 @@ pub(crate) unsafe extern "system" fn window_proc(
     } else {
         unsafe { DefWindowProcW(handle, msg, wparam, lparam) }
     }
+}
+
+thread_local! {
+    /// Top-level window -> the child that had the focus when it was
+    /// deactivated.
+    static LAST_FOCUS: std::cell::RefCell<HashMap<usize, usize>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// What a dialog does and a plain window does not: on deactivation remember
+/// the focused child, on activation give the focus back to it, or to the
+/// first tab stop. Without this `DefWindowProc` focuses the window itself, so
+/// the keys a user types into a freshly shown window go nowhere.
+unsafe fn keep_focus_across_activation(handle: HWND, wparam: WPARAM) -> Option<LRESULT> {
+    if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
+        let focus = unsafe { GetFocus() };
+        if !focus.is_null() && unsafe { IsChild(handle, focus) } != 0 {
+            LAST_FOCUS.with_borrow_mut(|m| m.insert(handle as usize, focus as usize));
+        }
+        return None;
+    }
+    let saved = LAST_FOCUS
+        .with_borrow(|m| m.get(&(handle as usize)).copied())
+        .map(|h| h as HWND)
+        .filter(|&h| unsafe { IsWindow(h) != 0 && IsChild(handle, h) != 0 });
+    let target = saved.unwrap_or_else(|| unsafe { GetNextDlgTabItem(handle, null_mut(), 0) });
+    if target.is_null() {
+        return None;
+    }
+    unsafe { SetFocus(target) };
+    Some(0)
 }
 
 pub(crate) unsafe fn refresh_font(handle: HWND) -> Result<()> {
