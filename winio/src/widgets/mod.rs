@@ -39,6 +39,11 @@ pub use combo_box::*;
 mod list_box;
 pub use list_box::*;
 
+#[cfg(win32)]
+mod virtual_table;
+#[cfg(win32)]
+pub use virtual_table::*;
+
 mod check_box;
 pub use check_box::*;
 
