@@ -6,13 +6,14 @@ use std::{
 
 use inherit_methods_macro::inherit_methods;
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::ClientToScreen,
     UI::{
         Controls::{
             HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMW, HDM_SETITEMW, LVCF_FMT,
             LVCF_TEXT, LVCF_WIDTH, LVCFMT_CENTER, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIF_STATE,
             LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETECOLUMN, LVM_ENSUREVISIBLE,
-            LVM_GETCOLUMNWIDTH, LVM_GETCOUNTPERPAGE, LVM_GETHEADER, LVM_GETITEMCOUNT,
+            LVM_GETCOLUMNWIDTH, LVM_GETCOUNTPERPAGE, LVM_GETITEMRECT, LVIR_BOUNDS, LVM_GETHEADER, LVM_GETITEMCOUNT,
             LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_GETTOPINDEX, LVM_INSERTCOLUMNW,
             LVM_REDRAWITEMS, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT,
             LVM_SETITEMSTATE, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMACTIVATE, LVN_ITEMCHANGED,
@@ -21,9 +22,12 @@ use windows_sys::Win32::{
             LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSICF_NOSCROLL, NM_RCLICK, NMHDR, NMITEMACTIVATE, NMLISTVIEW,
             NMLVCACHEHINT, NMLVDISPINFOW, WC_LISTVIEWW,
         },
+        Input::KeyboardAndMouse::VK_RETURN,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetParent, WM_NOTIFY, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
+            GetParent, SetForegroundWindow, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+            SendMessageW, TrackPopupMenuEx, WM_CONTEXTMENU, WM_NOTIFY, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR,
+            MSG, DLGC_WANTMESSAGE, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
         },
     },
 };
@@ -33,7 +37,11 @@ use winio_pollable::GlobalRuntime;
 use winio_primitive::{HAlign, Measurement, Point, Size};
 use winio_ui_windows_common::syscall;
 
-use crate::{Result, widgets::Widget};
+use crate::{
+    Result,
+    menu::{OwnedMenu, set_menu_owner},
+    widgets::Widget,
+};
 
 /// Supplies the text of one cell, synchronously, while the control paints.
 pub type CellProvider = Box<dyn Fn(usize, usize) -> String>;
@@ -74,6 +82,8 @@ impl std::fmt::Debug for State {
 #[derive(Debug)]
 pub struct VirtualTable {
     handle: Widget,
+    /// The context menu; items are added as children of the table.
+    menu: OwnedMenu,
     parent: HWND,
     state: Rc<State>,
     multiple: bool,
@@ -89,6 +99,30 @@ unsafe extern "system" fn parent_wnd_proc(
     _id: usize,
     data: usize,
 ) -> LRESULT {
+    // Shift+F10 / the menu key: the list view forwards WM_CONTEXTMENU with
+    // no position. A right click is reported through NM_RCLICK instead (and
+    // comes here with a position, which is ignored so it is not reported
+    // twice).
+    if msg == WM_CONTEXTMENU && lparam == -1 {
+        let state = unsafe { &*(data as *const State) };
+        if wparam == state.hwnd.get() {
+            let lv = wparam as HWND;
+            let focused = unsafe { SendMessageW(lv, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as LPARAM) };
+            let row = (focused >= 0).then_some(focused as usize);
+            let mut rect = RECT { left: LVIR_BOUNDS as i32, ..unsafe { std::mem::zeroed() } };
+            if let Some(r) = row {
+                unsafe { SendMessageW(lv, LVM_GETITEMRECT, r, &mut rect as *mut _ as LPARAM) };
+            } else {
+                rect = unsafe { std::mem::zeroed() };
+            }
+            let scale = 96.0 / state.dpi.get().max(1) as f64;
+            let pt = Point::new(rect.left as f64 * scale + 8.0, rect.bottom as f64 * scale);
+            state
+                .action
+                .signal::<GlobalRuntime>(VirtualTableAction::ContextMenu(row, pt));
+            return 0;
+        }
+    }
     if msg == WM_NOTIFY {
         let state = data as *const State;
         // The table keeps the allocation alive while the subclass exists;
@@ -182,6 +216,44 @@ unsafe fn handle_notify(state: &State, hdr: &NMHDR, lparam: LPARAM) -> Option<LR
     }
 }
 
+/// The list view's own subclass. Enter is the list's, not the dialog
+/// navigation's (`IsDialogMessage` would make it a default-button press), and
+/// it activates the focused row exactly once: the control itself reports
+/// Enter twice through `NM_RETURN` (key down and the character), and not as
+/// `LVN_ITEMACTIVATE` at all.
+unsafe extern "system" fn list_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    match msg {
+        WM_GETDLGCODE if lparam != 0 => {
+            let m = unsafe { &*(lparam as *const MSG) };
+            if (m.message == WM_KEYDOWN || m.message == WM_CHAR) && m.wParam == VK_RETURN as usize {
+                return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+                    | DLGC_WANTMESSAGE as LRESULT;
+            }
+        }
+        WM_KEYDOWN if wparam == VK_RETURN as usize => {
+            let state = unsafe { &*(data as *const State) };
+            let focused =
+                unsafe { SendMessageW(hwnd, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as LPARAM) };
+            if focused >= 0 {
+                state
+                    .action
+                    .signal::<GlobalRuntime>(VirtualTableAction::Activate(focused as usize));
+            }
+            return 0;
+        }
+        WM_CHAR if wparam == VK_RETURN as usize => return 0,
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 fn create(parent: HWND, multiple: bool) -> Result<Widget> {
     let mut style = WS_CHILD
         | WS_VISIBLE
@@ -204,8 +276,11 @@ impl VirtualTable {
         let parent = parent.as_container().as_win32();
         let handle = create(parent, false)?;
         let state = Rc::new(State::default());
+        let menu = OwnedMenu::new_popup()?;
+        set_menu_owner(&menu, parent);
         let mut this = Self {
             handle,
+            menu,
             parent,
             state,
             multiple: false,
@@ -230,11 +305,23 @@ impl VirtualTable {
                 Rc::as_ptr(&self.state) as usize
             )
         )?;
+        syscall!(
+            BOOL,
+            SetWindowSubclass(
+                self.hwnd(),
+                Some(list_wnd_proc),
+                0,
+                Rc::as_ptr(&self.state) as usize
+            )
+        )?;
         Ok(())
     }
 
     fn detach(&mut self) {
-        unsafe { RemoveWindowSubclass(self.parent, Some(parent_wnd_proc), self.hwnd() as usize) };
+        unsafe {
+            RemoveWindowSubclass(self.parent, Some(parent_wnd_proc), self.hwnd() as usize);
+            RemoveWindowSubclass(self.hwnd(), Some(list_wnd_proc), 0);
+        }
     }
 
     pub fn is_visible(&self) -> Result<bool>;
@@ -375,6 +462,27 @@ impl VirtualTable {
         Ok(())
     }
 
+    /// Show the context menu at a point in the table's client coordinates
+    /// (logical). Returns when the menu closes; a chosen item reports its
+    /// click through its own event afterwards.
+    pub fn popup(&self, at: Point) -> Result<()> {
+        let (x, y) = self.handle.point_l2d(at);
+        let mut pt = POINT { x, y };
+        unsafe {
+            ClientToScreen(self.hwnd(), &mut pt);
+            SetForegroundWindow(self.parent);
+            TrackPopupMenuEx(
+                self.menu.0,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                self.parent,
+                std::ptr::null(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn is_multiple(&self) -> Result<bool> {
         Ok(self.multiple)
     }
@@ -499,3 +607,4 @@ impl Drop for VirtualTable {
 }
 
 winio_handle::impl_as_widget!(VirtualTable, handle);
+winio_handle::impl_as_menu_container!(VirtualTable, menu);

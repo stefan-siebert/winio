@@ -86,6 +86,12 @@ impl VirtualTable {
     /// Scroll until the row is visible.
     pub fn scroll_to(&mut self, row: usize) -> Result<()>;
 
+    /// Show the context menu — the [`MenuItem`](crate::menu::MenuItem)s
+    /// created with this table as their parent — at a point in the table's
+    /// coordinates, typically the one [`VirtualTableEvent::ContextMenu`]
+    /// carried.
+    pub fn popup(&self, at: Point) -> Result<()>;
+
     /// Whether several rows may be selected.
     pub fn is_multiple(&self) -> Result<bool>;
 
@@ -237,3 +243,4 @@ impl Component for VirtualTable {
 }
 
 winio_handle::impl_as_widget!(VirtualTable, widget);
+winio_handle::impl_as_menu_container!(VirtualTable, widget);
