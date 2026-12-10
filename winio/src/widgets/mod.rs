@@ -39,9 +39,9 @@ pub use combo_box::*;
 mod list_box;
 pub use list_box::*;
 
-#[cfg(win32)]
+#[cfg(any(win32, gtk))]
 mod virtual_table;
-#[cfg(win32)]
+#[cfg(any(win32, gtk))]
 pub use virtual_table::*;
 
 mod check_box;

@@ -41,7 +41,7 @@ use windows_sys::{
                 MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
                 SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, TranslateMessage,
                 WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-                WM_DPICHANGED, WM_NOTIFY, WM_SETFONT, WM_SETTINGCHANGE, WM_ACTIVATE, WM_NCDESTROY,
+                WM_DPICHANGED, WM_NOTIFY, WM_SETFONT, WM_SETTINGCHANGE, WM_ACTIVATE, WM_NCDESTROY, WM_SETFOCUS,
                 WA_INACTIVE, GWL_STYLE, WS_CHILD, GetWindowLongW, IsChild, IsWindow,
                 GetNextDlgTabItem,
             },
@@ -262,6 +262,14 @@ pub(crate) unsafe extern "system" fn window_proc(
                 return res;
             }
         }
+        // Someone focused the top-level window itself (SetFocus on it, as
+        // automation and some launchers do after activating): pass the focus
+        // on to the control, as a dialog does.
+        WM_SETFOCUS if unsafe { GetWindowLongW(handle, GWL_STYLE) } as u32 & WS_CHILD == 0 => {
+            if let Some(res) = unsafe { keep_focus_across_activation(handle, 1) } {
+                return res;
+            }
+        }
         WM_NCDESTROY => {
             LAST_FOCUS.with_borrow_mut(|m| m.remove(&(handle as usize)));
         }
@@ -340,8 +348,8 @@ thread_local! {
 }
 
 /// What a dialog does and a plain window does not: on deactivation remember
-/// the focused child, on activation give the focus back to it, or to the
-/// first tab stop. Without this `DefWindowProc` focuses the window itself, so
+/// the focused child, on activation (or when the window itself is given the
+/// focus) give the focus back to it, or to the first tab stop. Without this `DefWindowProc` focuses the window itself, so
 /// the keys a user types into a freshly shown window go nowhere.
 unsafe fn keep_focus_across_activation(handle: HWND, wparam: WPARAM) -> Option<LRESULT> {
     if (wparam & 0xFFFF) as u32 == WA_INACTIVE {

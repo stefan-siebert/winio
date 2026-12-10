@@ -19,7 +19,8 @@ use crate::{
 /// through [`VirtualTableEvent::Visible`] and fetches them on demand.
 ///
 /// ## Platform specific
-/// Win32 only so far (`LVS_OWNERDATA` list view).
+/// Win32 (`LVS_OWNERDATA` list view) and GTK (`ColumnView` over a
+/// count-only list model) so far.
 #[derive(Debug)]
 pub struct VirtualTable {
     widget: sys::VirtualTable,
