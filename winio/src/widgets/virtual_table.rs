@@ -73,8 +73,8 @@ impl VirtualTable {
     /// Number of rows.
     pub fn row_count(&self) -> Result<usize>;
 
-    /// Set the number of rows. Everything is repainted and the selection is
-    /// dropped.
+    /// Set the number of rows. Everything is repainted; the scroll position
+    /// is kept, call [`VirtualTable::scroll_to`] for a fresh list.
     pub fn set_row_count(&mut self, n: usize) -> Result<()>;
 
     /// The cells of these rows changed; the provider is asked again.

@@ -18,7 +18,7 @@ use windows_sys::Win32::{
             LVM_SETITEMSTATE, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMACTIVATE, LVN_ITEMCHANGED,
             LVN_ODCACHEHINT, LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER,
             LVS_EX_FULLROWSELECT, LVS_EX_HEADERDRAGDROP, LVS_OWNERDATA, LVS_REPORT,
-            LVS_SHOWSELALWAYS, LVS_SINGLESEL, NM_RCLICK, NMHDR, NMITEMACTIVATE, NMLISTVIEW,
+            LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSICF_NOSCROLL, NM_RCLICK, NMHDR, NMITEMACTIVATE, NMLISTVIEW,
             NMLVCACHEHINT, NMLVDISPINFOW, WC_LISTVIEWW,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -345,9 +345,10 @@ impl VirtualTable {
         Ok(self.handle.send_message(LVM_GETITEMCOUNT, 0, 0).max(0) as usize)
     }
 
-    /// Sets the row count and repaints everything; the selection is dropped.
+    /// Sets the row count and repaints; the scroll position is kept.
     pub fn set_row_count(&mut self, n: usize) -> Result<()> {
-        self.handle.send_message(LVM_SETITEMCOUNT, n, 0);
+        self.handle
+            .send_message(LVM_SETITEMCOUNT, n, LVSICF_NOSCROLL as LPARAM);
         Ok(())
     }
 
