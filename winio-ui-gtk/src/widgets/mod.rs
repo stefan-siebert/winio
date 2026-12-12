@@ -85,6 +85,8 @@ pub use combo_box::*;
 
 mod list_box;
 pub use list_box::*;
+mod resident;
+pub use resident::*;
 mod virtual_table;
 pub use virtual_table::*;
 

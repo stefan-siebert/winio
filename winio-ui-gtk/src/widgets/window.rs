@@ -95,6 +95,11 @@ impl Window {
 
     /// Shows the window and asks the compositor to raise and focus it.
     pub fn activate(&mut self) -> Result<()> {
+        // On Wayland only a token from whoever asked (tray host, portal)
+        // lets the window take the focus.
+        if let Some(token) = super::ACTIVATION_TOKEN.with_borrow_mut(Option::take) {
+            self.window.set_startup_id(&token);
+        }
         self.window.present();
         Ok(())
     }

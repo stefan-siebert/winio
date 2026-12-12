@@ -39,9 +39,9 @@ pub use combo_box::*;
 mod list_box;
 pub use list_box::*;
 
-#[cfg(win32)]
+#[cfg(any(win32, gtk))]
 mod resident;
-#[cfg(win32)]
+#[cfg(any(win32, gtk))]
 pub use resident::*;
 
 #[cfg(any(win32, gtk))]

@@ -15,7 +15,8 @@ use compio_log::warn;
 use widestring::u16cstr;
 use windows_core::HRESULT;
 use windows_sys::Win32::{
-    Foundation::{E_INVALIDARG, HWND, POINT},
+    Foundation::{CloseHandle, E_INVALIDARG, ERROR_ALREADY_EXISTS, GetLastError, HWND, POINT},
+    System::Threading::CreateMutexW,
     UI::{
         Input::KeyboardAndMouse::{
             MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
@@ -28,7 +29,8 @@ use windows_sys::Win32::{
             Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
+            AllowSetForegroundWindow, FindWindowW, GetCursorPos, GetSystemMetrics,
+            GetWindowThreadProcessId, SetWindowTextW, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
             LR_SHARED, LoadIconW, LoadImageW, PostMessageW, RegisterWindowMessageW,
             SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON,
             TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_NULL, WS_EX_TOOLWINDOW,
@@ -150,6 +152,12 @@ impl TrayIcon {
         self.tip = s.as_ref().encode_utf16().collect();
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) };
         Ok(())
+    }
+
+    /// Whether something shows the icon: the shell's notification area
+    /// always exists.
+    pub fn is_hosted(&self) -> bool {
+        true
     }
 
     /// Waits for the next click or menu request. Re-adds the icon whenever
@@ -325,5 +333,84 @@ mod tests {
         assert_eq!(parse_accel("Hyper+A"), None);
         assert_eq!(parse_accel("Ctrl+F25"), None);
         assert_eq!(parse_accel(""), None);
+    }
+}
+
+/// One process per application id and session: a named mutex says who is
+/// first, and a hidden window titled after the id is how a later instance
+/// reaches it.
+#[derive(Debug)]
+pub struct SingleInstance {
+    /// The primary's receiving window; `None` in a second instance.
+    handle: Option<Widget>,
+    id: Vec<u16>,
+}
+
+fn activate_message() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| unsafe {
+        RegisterWindowMessageW(u16cstr!("winio-single-instance-activate").as_ptr())
+    })
+}
+
+impl SingleInstance {
+    pub fn new(id: &str) -> Result<Self> {
+        let title: Vec<u16> = format!("winio-instance:{id}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mutex_name: Vec<u16> = format!("Local\\winio-instance:{id}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // Held for the life of the process; the system releases it at exit.
+        let mutex = unsafe { CreateMutexW(null(), 0, mutex_name.as_ptr()) };
+        if mutex.is_null() {
+            return Err(Error::from_thread());
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(mutex) };
+            return Ok(Self {
+                handle: None,
+                id: title,
+            });
+        }
+        let handle = hidden_window()?;
+        unsafe { SetWindowTextW(hwnd_of(&handle), title.as_ptr()) };
+        Ok(Self {
+            handle: Some(handle),
+            id: title,
+        })
+    }
+
+    pub fn is_primary(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    /// From a second instance: ask the first to show itself, lending it the
+    /// right to take the foreground this process got from being launched.
+    pub fn activate_primary(&self) -> Result<()> {
+        let target =
+            unsafe { FindWindowW(window_class_name(), self.id.as_ptr()) };
+        if target.is_null() {
+            return Err(Error::from_thread());
+        }
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(target, &mut pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(target, activate_message(), 0, 0);
+        }
+        Ok(())
+    }
+
+    /// In the first instance: waits until a later one asks it to show.
+    pub async fn wait_activated(&self) {
+        match &self.handle {
+            Some(h) => {
+                h.wait(activate_message()).await;
+            }
+            None => std::future::pending().await,
+        }
     }
 }
