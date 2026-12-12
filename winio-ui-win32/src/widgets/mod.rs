@@ -41,6 +41,8 @@ mod list_box;
 pub use list_box::*;
 mod virtual_table;
 pub use virtual_table::*;
+mod resident;
+pub use resident::*;
 
 mod check_box;
 pub use check_box::*;

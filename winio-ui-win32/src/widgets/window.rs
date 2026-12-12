@@ -18,7 +18,7 @@ use windows_sys::Win32::{
             GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
             HICON, HWND_DESKTOP, ICON_BIG, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LR_DEFAULTSIZE,
             LR_SHARED, LoadCursorW, LoadImageW, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SendMessageW, SetForegroundWindow, IsIconic, SetWindowLongPtrW, SetWindowPos,
             SetWindowTextW, ShowWindow, WM_CLOSE, WM_MOVE, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
             WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CHILDWINDOW, WS_CLIPCHILDREN,
             WS_EX_CONTROLPARENT, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
@@ -514,6 +514,17 @@ impl Window {
     pub fn ex_style(&self) -> Result<u32>;
 
     pub fn set_ex_style(&mut self, v: u32) -> Result<()>;
+
+    /// Shows the window, restores it if minimized and brings it to the
+    /// foreground (which Windows grants right after a hotkey or tray click).
+    pub fn activate(&mut self) -> Result<()> {
+        let h = self.as_window().as_win32();
+        unsafe {
+            ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(h);
+        }
+        Ok(())
+    }
 
     pub fn set_icon_by_id(&mut self, id: u16) -> Result<()> {
         let icon = unsafe {

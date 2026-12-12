@@ -39,6 +39,11 @@ pub use combo_box::*;
 mod list_box;
 pub use list_box::*;
 
+#[cfg(win32)]
+mod resident;
+#[cfg(win32)]
+pub use resident::*;
+
 #[cfg(any(win32, gtk))]
 mod virtual_table;
 #[cfg(any(win32, gtk))]

@@ -35,6 +35,13 @@ impl Window {
     /// The inner client size.
     pub fn client_size(&self) -> Result<Size>;
 
+    /// Show the window, restore it if minimized and bring it to the front.
+    /// The system decides whether it may take the focus: Windows allows it
+    /// right after a hotkey or tray click, Wayland only with an activation
+    /// token.
+    #[cfg(any(win32, gtk))]
+    pub fn activate(&mut self) -> Result<()>;
+
     /// Set window icon by resource ID.
     #[cfg(windows)]
     pub fn set_icon_by_id(&mut self, id: u16) -> Result<()>;

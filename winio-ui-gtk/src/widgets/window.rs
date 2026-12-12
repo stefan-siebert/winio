@@ -93,6 +93,12 @@ impl Window {
         Ok(self.window.get_visible())
     }
 
+    /// Shows the window and asks the compositor to raise and focus it.
+    pub fn activate(&mut self) -> Result<()> {
+        self.window.present();
+        Ok(())
+    }
+
     pub fn set_visible(&self, v: bool) -> Result<()> {
         if v {
             self.window.present();
