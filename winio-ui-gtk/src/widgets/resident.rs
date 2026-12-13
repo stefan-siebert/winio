@@ -131,6 +131,9 @@ enum Entry {
         action: Option<String>,
         target: Option<Variant>,
         enabled: bool,
+        /// The checked state of a stateful boolean action (a
+        /// `CheckMenuItem`), shown as a checkmark.
+        checked: Option<bool>,
     },
     Separator,
 }
@@ -152,15 +155,22 @@ fn flatten(model: &gio::MenuModel, out: &mut Vec<Entry>) {
             .item_attribute_value(i, "action", Some(VariantTy::STRING))
             .and_then(|v| v.get::<String>());
         let target = model.item_attribute_value(i, "target", None);
-        let enabled = action.as_deref().is_none_or(|a| {
-            let name = a.strip_prefix(&format!("{ACTION_PREFIX}.")).unwrap_or(a);
-            ACTIONS.with(|g| g.is_action_enabled(name))
-        });
+        let name = action
+            .as_deref()
+            .map(|a| a.strip_prefix(&format!("{ACTION_PREFIX}.")).unwrap_or(a).to_string());
+        let enabled = name
+            .as_deref()
+            .is_none_or(|n| ACTIONS.with(|g| g.is_action_enabled(n)));
+        let checked = name
+            .as_deref()
+            .and_then(|n| ACTIONS.with(|g| g.action_state(n)))
+            .and_then(|v| v.get::<bool>());
         out.push(Entry::Item {
             label,
             action,
             target,
             enabled,
+            checked,
         });
     }
     if matches!(out.last(), Some(Entry::Separator)) {
@@ -174,11 +184,20 @@ fn entry_props(e: &Entry) -> HashMap<String, Variant> {
         Entry::Separator => {
             p.insert("type".into(), "separator".to_variant());
         }
-        Entry::Item { label, enabled, .. } => {
+        Entry::Item {
+            label,
+            enabled,
+            checked,
+            ..
+        } => {
             // dbusmenu marks mnemonics with `_`, like GTK.
             p.insert("label".into(), label.to_variant());
             p.insert("enabled".into(), enabled.to_variant());
             p.insert("visible".into(), true.to_variant());
+            if let Some(checked) = checked {
+                p.insert("toggle-type".into(), "checkmark".to_variant());
+                p.insert("toggle-state".into(), i32::from(*checked).to_variant());
+            }
         }
     }
     p
@@ -232,6 +251,9 @@ pub struct TrayIcon {
     owner: Option<gio::OwnerId>,
     watcher: Option<gio::WatcherId>,
     _menu_changed: glib::SignalHandlerId,
+    /// On the process-wide action group, which outlives the tray: taken
+    /// off it again in `drop`.
+    action_handlers: Vec<glib::SignalHandlerId>,
 }
 
 impl std::fmt::Debug for TrayState {
@@ -394,11 +416,13 @@ impl TrayIcon {
             })
             .build()?;
 
-        // A changed menu: tell the host to fetch the layout again.
-        let menu_changed = menu.connect_items_changed({
+        // A changed menu: tell the host to fetch the layout again. So does a
+        // changed item: a check item's state, an item's enabled flag — both
+        // live in the action group, not in the menu model.
+        let layout_updated = {
             let state = Rc::clone(&state);
             let conn = conn.clone();
-            move |_, _, _, _| {
+            move || {
                 let rev = state.revision.get() + 1;
                 state.revision.set(rev);
                 let _ = conn.emit_signal(
@@ -409,6 +433,17 @@ impl TrayIcon {
                     Some(&(rev, 0i32).to_variant()),
                 );
             }
+        };
+        let menu_changed = menu.connect_items_changed({
+            let f = layout_updated.clone();
+            move |_, _, _, _| f()
+        });
+        let action_handlers = ACTIONS.with(|g| {
+            let f = layout_updated.clone();
+            let state_changed = g.connect_action_state_changed(None, move |_, _, _| f());
+            let f = layout_updated;
+            let enabled_changed = g.connect_action_enabled_changed(None, move |_, _, _| f());
+            [state_changed, enabled_changed]
         });
 
         let name = format!(
@@ -460,6 +495,7 @@ impl TrayIcon {
             owner: Some(owner),
             watcher: Some(watcher),
             _menu_changed: menu_changed,
+            action_handlers: action_handlers.into(),
         })
     }
 
@@ -518,6 +554,8 @@ impl Drop for TrayIcon {
         for r in self.registrations.drain(..) {
             let _ = self.conn.unregister_object(r);
         }
+        let handlers: Vec<_> = self.action_handlers.drain(..).collect();
+        ACTIONS.with(|g| handlers.into_iter().for_each(|h| g.disconnect(h)));
     }
 }
 
