@@ -59,13 +59,14 @@ impl Image {
             }
         };
         let bytes = Bytes::from_owned(data);
-        let texture = gdk::MemoryTextureBuilder::new()
-            .set_bytes(Some(&bytes))
-            .set_format(format)
-            .set_width(width as i32)
-            .set_height(height as i32)
-            .set_stride(width as usize * spp)
-            .build();
+        let texture = gdk::MemoryTexture::new(
+            width as i32,
+            height as i32,
+            format,
+            &bytes,
+            width as usize * spp,
+        )
+        .into();
         Ok(Self { texture })
     }
 
