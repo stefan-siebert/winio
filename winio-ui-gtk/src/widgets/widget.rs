@@ -29,7 +29,12 @@ impl Widget {
     }
 
     pub fn set_visible(&mut self, v: bool) -> Result<()> {
-        self.widget.set_visible(v);
+        if self.widget.get_visible() != v {
+            self.widget.set_visible(v);
+            // GTK measures a hidden widget as 0×0: a size taken while it was
+            // hidden must not outlive the change, nor one taken while shown.
+            self.reset_measurement();
+        }
         Ok(())
     }
 
